@@ -5,7 +5,7 @@ const board = microzig.board;
 
 fn delay() void {
     var i: u32 = 0;
-    while (i < 800_000) {
+    while (i < 100_000) {
         asm volatile ("nop");
         i += 1;
     }
@@ -45,6 +45,12 @@ pub fn main() !void {
             const all_leds = .{
                 pins.LD4,
                 pins.LD5,
+            };
+            break :res .{ pins, all_leds };
+        } else if (comptime microzig.config.board_name != null and std.mem.eql(u8, microzig.config.board_name.?, "ElectroSmith Daisy Seed")) {
+            const pins = board.leds_config.apply();
+            const all_leds = .{
+                pins.LED_USER,
             };
             break :res .{ pins, all_leds };
         } else {
