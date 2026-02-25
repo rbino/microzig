@@ -5,7 +5,7 @@ const board = microzig.board;
 
 fn delay() void {
     var i: u32 = 0;
-    while (i < 100_000) {
+    while (i < 400_000) {
         asm volatile ("nop");
         i += 1;
     }
