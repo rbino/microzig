@@ -6,6 +6,9 @@ const Self = @This();
 
 chips: Chips,
 boards: struct {
+    electrosmith: struct {
+        daisy_seed: *const microzig.Target,
+    },
     stm32l476discovery: *const microzig.Target,
     stm32f3discovery: *const microzig.Target,
     stm32f4discovery: *const microzig.Target,
@@ -31,6 +34,19 @@ pub fn init(dep: *std.Build.Dependency) Self {
     return .{
         .chips = chips,
         .boards = .{
+            .electrosmith = .{
+                .daisy_seed = chips.STM32H750IB.derive(.{
+                    .board = .{
+                        .name = "ElectroSmith Daisy Seed",
+                        .root_source_file = b.path("src/boards/daisy_seed.zig"),
+                    },
+                    .hal = microzig.HardwareAbstractionLayer{
+                        .root_source_file = b.path("src/hals/STM32H750.zig"),
+                        .imports = hal_imports,
+                    },
+                    .stack = .{ .ram_region_name = "DTCM" },
+                }),
+            },
             .stm32f303nucleo = chips.STM32F303RE.derive(.{
                 .board = .{
                     .name = "STM32F303NUCLEO",
