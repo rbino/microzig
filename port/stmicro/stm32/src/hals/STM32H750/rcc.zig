@@ -1,3 +1,4 @@
+const std = @import("std");
 const microzig = @import("microzig");
 const enums = @import("../common/enums.zig");
 const util = @import("../common/util.zig");
@@ -5,6 +6,28 @@ const clock_tree = @import("ClockTree").get_mcu_tree(microzig.config.chip_name);
 
 pub const Config = clock_tree.Config;
 pub const ClockInitError = error{UnsupportedClockConfig};
+
+pub const ResetReason = enum {
+    low_power,
+    window_watchdog,
+    independent_watchdog,
+    POR_or_PDR,
+    NRST,
+    software,
+    other,
+};
+
+pub const Bus = enum {
+    AHB1,
+    AHB2,
+    AHB3,
+    AHB4,
+    APB1L,
+    APB1H,
+    APB2,
+    APB3,
+    APB4,
+};
 
 //expose only configurations structs
 pub const Peripherals = enums.Peripherals;
@@ -26,6 +49,11 @@ var current_clocks: clock_tree.Clock_Output = blk: {
     const out = clock_tree.get_clocks(microzig.options.hal.rcc_clock_config) catch unreachable;
     break :blk out.clock;
 };
+
+fn enable_backup_domain_access() void {
+    RCC.APB4ENR.modify(.{ .RTCAPBEN = 1 });
+    PWR.CR1.modify(.{ .DBP = 1 });
+}
 
 fn to_u32(value: ?f32, default: u32) u32 {
     return if (value) |v| @intFromFloat(v) else default;
@@ -378,6 +406,212 @@ pub fn get_clock(comptime source: Peripherals) u32 {
     }
 
     return get_sys_clk();
+}
+
+pub fn get_reset_reason() ResetReason {
+    const rsr = RCC.RSR.read();
+    const reason: ResetReason = blk: {
+        if (rsr.PINRSTF == 1) break :blk .NRST;
+        if (rsr.PORRSTF == 1 or rsr.BORRSTF == 1) break :blk .POR_or_PDR;
+        if (rsr.SFTRSTF == 1) break :blk .software;
+        if (rsr.IWDG1RSTF == 1) break :blk .independent_watchdog;
+        if (rsr.WWDG1RSTF == 1) break :blk .window_watchdog;
+        if (rsr.LPWRRSTF == 1) break :blk .low_power;
+        break :blk .other;
+    };
+
+    RCC.RSR.modify(.{ .RMVF = 1 });
+    return reason;
+}
+
+pub fn enable_rtc(on: bool) void {
+    enable_backup_domain_access();
+    if (on) {
+        if (RCC.CSR.read().LSIRDY == 0) {
+            RCC.CSR.modify(.{ .LSION = 1 });
+            while (RCC.CSR.read().LSIRDY == 0) {
+                asm volatile ("nop");
+            }
+        }
+        if (RCC.BDCR.read().RTCSEL == .DISABLE) {
+            RCC.BDCR.modify(.{ .RTCSEL = .LSI });
+        }
+    }
+    RCC.BDCR.modify(.{ .RTCEN = @intFromBool(on) });
+}
+
+pub fn rtc_running() bool {
+    return RCC.BDCR.read().RTCEN == 1;
+}
+
+pub fn reset_clock(comptime peri: Peripherals) void {
+    const peri_name = @tagName(peri);
+    const field = comptime if (util.match_name(peri_name, &.{
+        "ADC1",
+        "ADC2",
+    })) "ADC12RST" else if (util.match_name(peri_name, &.{
+        "ADC3",
+        "ADC4",
+    })) "ADC3RST" else if (util.match_name(peri_name, &.{
+        "COMP1",
+        "COMP2",
+    })) "COMP12RST" else peri_name ++ "RST";
+
+    const rcc_register_name = comptime if (util.match_name(peri_name, &.{
+        "SDMMC1",
+        "QSPI",
+        "FMC",
+        "JPGDEC",
+        "DMA2D",
+        "MDMA",
+    })) "AHB3RSTR" else if (util.match_name(peri_name, &.{
+        "USB",
+        "ETH",
+        "ADC1",
+        "ADC2",
+        "DMA2",
+        "DMA1",
+    })) "AHB1RSTR" else if (util.match_name(peri_name, &.{
+        "SRAM",
+        "SDMMC2",
+        "RNG",
+        "HASH",
+        "CRYPT",
+        "DCMI",
+    })) "AHB2RSTR" else if (util.match_name(peri_name, &.{
+        "BKPRAM",
+        "HSEM",
+        "ADC3",
+        "BDMA",
+        "CRC",
+        "GPIO",
+    })) "AHB4RSTR" else if (util.match_name(peri_name, &.{
+        "WWDG",
+        "LTDC",
+    })) "APB3RSTR" else if (util.match_name(peri_name, &.{
+        "UART",
+        "CEC",
+        "I2C1",
+        "I2C2",
+        "I2C3",
+        "USART2",
+        "USART3",
+        "SPDIF",
+        "SPI2",
+        "SPI3",
+        "LPTIM1",
+        "TIM2",
+        "TIM3",
+        "TIM4",
+        "TIM5",
+        "TIM6",
+        "TIM7",
+        "TIM12",
+        "TIM13",
+        "TIM14",
+    })) "APB1LRSTR" else if (util.match_name(peri_name, &.{
+        "FDCAN",
+        "MDIOS",
+        "OPAMP",
+        "SWP",
+        "CRS",
+    })) "APB1HRSTR" else if (util.match_name(peri_name, &.{
+        "HRTIM",
+        "DFSDM",
+        "SAI1",
+        "SAI2",
+        "SAI3",
+        "SPI1",
+        "SPI4",
+        "SPI5",
+        "TIM1",
+        "TIM8",
+        "TIM15",
+        "TIM16",
+        "TIM17",
+        "USART1",
+        "USART6",
+    })) "APB2RSTR" else if (util.match_name(peri_name, &.{
+        "SAI4",
+        "VREF",
+        "COMP12",
+        "LPTIM2",
+        "LPTIM3",
+        "LPTIM4",
+        "LPTIM5",
+        "I2C4",
+        "SPI6",
+        "LPUART1",
+        "SYSCFG",
+    })) "APB4RSTR" else @panic("Unsupported peripheral reset");
+
+    @field(RCC, rcc_register_name).modify_one(field, 1);
+    @field(RCC, rcc_register_name).raw = 0;
+}
+
+pub fn enable_all_clocks() void {
+    RCC.AHB1ENR.raw = std.math.maxInt(u32);
+    RCC.AHB2ENR.raw = std.math.maxInt(u32);
+    RCC.AHB3ENR.raw = std.math.maxInt(u32);
+    RCC.AHB4ENR.raw = std.math.maxInt(u32);
+    RCC.APB1LENR.raw = std.math.maxInt(u32);
+    RCC.APB1HENR.raw = std.math.maxInt(u32);
+    RCC.APB2ENR.raw = std.math.maxInt(u32);
+    RCC.APB3ENR.raw = std.math.maxInt(u32);
+    RCC.APB4ENR.raw = std.math.maxInt(u32);
+}
+
+pub fn disable_all_clocks() void {
+    RCC.AHB1ENR.raw = 0;
+    RCC.AHB2ENR.raw = 0;
+    RCC.AHB3ENR.raw = 0;
+    RCC.AHB4ENR.raw = 0;
+    RCC.APB1LENR.raw = 0;
+    RCC.APB1HENR.raw = 0;
+    RCC.APB2ENR.raw = 0;
+    RCC.APB3ENR.raw = 0;
+    RCC.APB4ENR.raw = 0;
+}
+
+pub fn reset_bus(bus: Bus) void {
+    switch (bus) {
+        .AHB1 => {
+            RCC.AHB1RSTR.raw = std.math.maxInt(u32);
+            RCC.AHB1RSTR.raw = 0;
+        },
+        .AHB2 => {
+            RCC.AHB2RSTR.raw = std.math.maxInt(u32);
+            RCC.AHB2RSTR.raw = 0;
+        },
+        .AHB3 => {
+            RCC.AHB3RSTR.raw = std.math.maxInt(u32);
+            RCC.AHB3RSTR.raw = 0;
+        },
+        .AHB4 => {
+            RCC.AHB4RSTR.raw = std.math.maxInt(u32);
+            RCC.AHB4RSTR.raw = 0;
+        },
+        .APB1L => {
+            RCC.APB1LRSTR.raw = std.math.maxInt(u32);
+            RCC.APB1LRSTR.raw = 0;
+        },
+        .APB1H => {
+            RCC.APB1HRSTR.raw = std.math.maxInt(u32);
+            RCC.APB1HRSTR.raw = 0;
+        },
+        .APB2 => {
+            RCC.APB2RSTR.raw = std.math.maxInt(u32);
+            RCC.APB2RSTR.raw = 0;
+        },
+        .APB3 => {
+            RCC.APB3RSTR.raw = std.math.maxInt(u32);
+            RCC.APB3RSTR.raw = 0;
+        },
+        .APB4 => {
+            RCC.APB4RSTR.raw = std.math.maxInt(u32);
+            RCC.APB4RSTR.raw = 0;
+        },
+    }
 }
 
 pub fn set_clock(comptime peri: Peripherals, state: u1) void {

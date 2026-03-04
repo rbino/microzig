@@ -41,6 +41,10 @@ pub const Config = struct {
     flow_control: FlowControl = .none,
 };
 
+pub const ConfigError = error{
+    UnsupportedBaudRate,
+};
+
 pub const TransmitError = error{Timeout};
 pub const ReceiveError = error{ Timeout, OverrunError, NoiseError, ParityError, FramingError };
 
@@ -63,7 +67,41 @@ pub const UART = struct {
         return .{ .regs = enums.get_regs(USART_Peripheral, uart) };
     }
 
+    fn comptime_fail_or_error(msg: []const u8, fmt_args: anytype, err: ConfigError) ConfigError {
+        if (@inComptime()) {
+            @compileError(std.fmt.comptimePrint(msg, fmt_args));
+        }
+        return err;
+    }
+
+    fn validate_baudrate(baud_rate: u32, peri_freq: u32) ConfigError!void {
+        const val: f32 = @as(f32, @floatFromInt(peri_freq)) / @as(f32, @floatFromInt(baud_rate));
+        if (val > 65535) {
+            return comptime_fail_or_error(
+                "Baud {d} is too low for Clock {d}",
+                .{ baud_rate, peri_freq },
+                ConfigError.UnsupportedBaudRate,
+            );
+        } else if (val < 1.0) {
+            return comptime_fail_or_error(
+                "Baud {d} is too high for Clock {d}",
+                .{ baud_rate, peri_freq },
+                ConfigError.UnsupportedBaudRate,
+            );
+        }
+    }
+
+    pub fn apply(comptime uart: *const UART, comptime config: Config) void {
+        comptime validate_baudrate(config.baud_rate, config.clock_speed) catch unreachable;
+        uart.apply_internal(config);
+    }
+
     pub fn apply_runtime(uart: *const UART, config: Config) !void {
+        try validate_baudrate(config.baud_rate, config.clock_speed);
+        uart.apply_internal(config);
+    }
+
+    fn apply_internal(uart: *const UART, config: Config) void {
         const regs = uart.regs;
 
         const div = config.clock_speed / config.baud_rate;

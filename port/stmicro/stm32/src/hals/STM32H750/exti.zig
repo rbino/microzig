@@ -90,6 +90,10 @@ pub fn set_interrupt(line: u5, enable: bool) void {
     if (enable) EXTI.IMR.raw |= bit else EXTI.IMR.raw &= ~bit;
 }
 
+pub inline fn software_trigger(line: u5) void {
+    EXTI.SWIER.raw |= (@as(u32, 1) << line);
+}
+
 pub inline fn pending() pendingLine {
     return @bitCast(EXTI.PR.raw);
 }

@@ -1,8 +1,12 @@
 const microzig = @import("microzig");
+const rcc = @import("rcc.zig");
 const RCC = microzig.chip.peripherals.RCC;
 const PWR = microzig.chip.peripherals.PWR;
 const RTC = microzig.chip.peripherals.RTC;
 const EXTI = microzig.chip.peripherals.EXTI;
+
+pub const enable = rcc.enable_rtc;
+pub const is_running = rcc.rtc_running;
 
 pub const Config = struct {
     prescaler: u32 = 32_000,
@@ -34,28 +38,6 @@ fn disable_write_protection() void {
 
 fn enable_write_protection() void {
     RTC.WPR.modify(.{ .KEY = 0xFF });
-}
-
-pub fn enable(on: bool) void {
-    enable_access();
-    if (on) {
-        if (RCC.CSR.read().LSIRDY == 0) {
-            RCC.CSR.modify(.{ .LSION = 1 });
-            while (RCC.CSR.read().LSIRDY == 0) {
-                asm volatile ("nop");
-            }
-        }
-        if (RCC.BDCR.read().RTCSEL == .DISABLE) {
-            RCC.BDCR.modify(.{ .RTCSEL = .LSI });
-        }
-        RCC.BDCR.modify(.{ .RTCEN = 1 });
-    } else {
-        RCC.BDCR.modify(.{ .RTCEN = 0 });
-    }
-}
-
-pub fn is_running() bool {
-    return RCC.BDCR.read().RTCEN == 1;
 }
 
 pub fn enter_config_mode() void {

@@ -16,6 +16,13 @@ pub const Port = enum {
     G,
 };
 
+pub const Function = enum {};
+
+pub const Mode = union(enum) {
+    input: InputMode,
+    output: OutputMode,
+};
+
 pub const InputMode = enum(u2) {
     analog,
     floating,
@@ -42,12 +49,30 @@ pub const Pull = enum {
     down,
 };
 
+pub const IrqLevel = enum(u2) {
+    low,
+    high,
+    fall,
+    rise,
+};
+
+pub const IrqCallback = fn (gpio: u32, events: u32) callconv(.c) void;
+
+pub const Enabled = enum {
+    disabled,
+    enabled,
+};
+
 pub const Pin = enum(usize) {
     _,
 
     pub fn from_port(port: Port, pin: u4) Pin {
         const value: usize = pin + (@as(usize, 16) * @intFromEnum(port));
         return @enumFromInt(value);
+    }
+
+    pub fn num(pin: usize) Pin {
+        return @enumFromInt(pin);
     }
 
     fn mask(pin: Pin) u32 {
@@ -72,7 +97,7 @@ pub const Pin = enum(usize) {
         };
     }
 
-    fn set_mode(pin: Pin, mode: MODER) void {
+    fn set_moder(pin: Pin, mode: MODER) void {
         const port = pin.get_port();
         const idx: u5 = @intCast(@intFromEnum(pin) % 16);
         port.MODER.write_raw((port.MODER.raw & ~pin.mask_2bit()) | (@as(u32, @intFromEnum(mode)) << (idx << 1)));
@@ -126,20 +151,27 @@ pub const Pin = enum(usize) {
     pub fn set_input_mode(pin: Pin, mode: InputMode) void {
         switch (mode) {
             .analog => {
-                pin.set_mode(.Analog);
+                pin.set_moder(.Analog);
                 pin.set_pupd(.Floating);
             },
             .floating => {
-                pin.set_mode(.Input);
+                pin.set_moder(.Input);
                 pin.set_pupd(.Floating);
             },
             .pull => {
-                pin.set_mode(.Input);
+                pin.set_moder(.Input);
             },
             .reserved => {
-                pin.set_mode(.Input);
+                pin.set_moder(.Input);
                 pin.set_pupd(.Floating);
             },
+        }
+    }
+
+    pub inline fn set_mode(pin: Pin, mode: Mode) void {
+        switch (mode) {
+            .input => |input_mode| pin.set_input_mode(input_mode),
+            .output => |output_mode| pin.set_output_mode(output_mode, .max_2MHz),
         }
     }
 
@@ -153,20 +185,20 @@ pub const Pin = enum(usize) {
 
         switch (mode) {
             .general_purpose_push_pull => {
-                pin.set_mode(.Output);
+                pin.set_moder(.Output);
                 pin.set_otype(.PushPull);
             },
             .general_purpose_open_drain => {
-                pin.set_mode(.Output);
+                pin.set_moder(.Output);
                 pin.set_otype(.OpenDrain);
             },
             .alternate_function_push_pull => {
-                pin.set_mode(.Alternate);
+                pin.set_moder(.Alternate);
                 pin.set_otype(.PushPull);
                 if (pin.guess_af()) |af| pin.set_af(af);
             },
             .alternate_function_open_drain => {
-                pin.set_mode(.Alternate);
+                pin.set_moder(.Alternate);
                 pin.set_otype(.OpenDrain);
                 if (pin.guess_af()) |af| pin.set_af(af);
             },

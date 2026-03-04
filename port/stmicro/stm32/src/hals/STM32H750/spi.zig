@@ -87,4 +87,48 @@ pub const SPI = struct {
         self.busy_wait();
         self.spi.IFCR.modify(.{ .EOTC = 1 });
     }
+
+    pub fn read_blocking(self: *const SPI, data: []u8) void {
+        self.spi.CR1.modify(.{ .CSTART = 1 });
+        for (data) |*byte| {
+            while (!self.check_tx()) {}
+            self.spi.TXDR8 = 0;
+            while (!self.check_rx()) {}
+            byte.* = self.spi.RXDR8;
+        }
+        self.busy_wait();
+        self.spi.IFCR.modify(.{ .EOTC = 1 });
+    }
+
+    pub fn transceive_blocking(self: *const SPI, out: []const u8, in: []u8) void {
+        if (out.len == 0) {
+            self.read_blocking(in);
+            return;
+        }
+        if (in.len == 0) {
+            self.write_blocking(out);
+            return;
+        }
+
+        self.spi.CR1.modify(.{ .CSTART = 1 });
+        var i: usize = 0;
+        const n = @max(out.len, in.len);
+
+        while (i < n) : (i += 1) {
+            while (!self.check_tx()) {}
+            self.spi.TXDR8 = if (i < out.len) out[i] else 0;
+
+            while (!self.check_rx()) {}
+            const value = self.spi.RXDR8;
+            if (i < in.len) {
+                in[i] = value;
+            }
+        }
+
+        self.busy_wait();
+        self.spi.IFCR.modify(.{ .EOTC = 1 });
+        while (self.check_rx()) {
+            std.mem.doNotOptimizeAway(self.spi.RXDR8);
+        }
+    }
 };
