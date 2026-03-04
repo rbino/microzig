@@ -8,3 +8,10 @@ pub const spi = @import("./STM32H750/spi.zig");
 pub const rtc = @import("./STM32H750/rtc.zig");
 pub const timer = @import("./common/timer_v1.zig");
 pub const time = @import("./STM32H750/time.zig");
+const util = @import("./common/util.zig");
+
+pub const default_interrupts = util.load_timer_interrupt(time.TIM_handler);
+
+pub const HAL_Options = struct {
+    rcc_clock_config: rcc.Config = .{},
+};

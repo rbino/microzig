@@ -1,25 +1,234 @@
 const microzig = @import("microzig");
 const enums = @import("../common/enums.zig");
 const util = @import("../common/util.zig");
+const clock_tree = @import("ClockTree").get_mcu_tree(microzig.config.chip_name);
 
-pub const Config = struct {};
-pub const ClockInitError = error{};
+pub const Config = clock_tree.Config;
+pub const ClockInitError = error{UnsupportedClockConfig};
 
 //expose only configurations structs
 pub const Peripherals = enums.Peripherals;
 const RCC = microzig.chip.peripherals.RCC;
+const PWR = microzig.chip.peripherals.PWR;
+const FLASH = microzig.chip.peripherals.FLASH;
 const HPRE = microzig.chip.types.peripherals.rcc_h7rm0433.HPRE;
 const PPRE = microzig.chip.types.peripherals.rcc_h7rm0433.PPRE;
 const TIMPRE = microzig.chip.types.peripherals.rcc_h7rm0433.TIMPRE;
+const SW = microzig.chip.types.peripherals.rcc_h7rm0433.SW;
+const PLLSRC = microzig.chip.types.peripherals.rcc_h7rm0433.PLLSRC;
+const HSIDIV = microzig.chip.types.peripherals.rcc_h7rm0433.HSIDIV;
+const PLLM = microzig.chip.types.peripherals.rcc_h7rm0433.PLLM;
+const PLLN = microzig.chip.types.peripherals.rcc_h7rm0433.PLLN;
+const PLLDIV = microzig.chip.types.peripherals.rcc_h7rm0433.PLLDIV;
+const VOS = microzig.chip.types.peripherals.pwr_h7rm0433.VOS;
 
-const sys_clk_hz: u32 = 64_000_000;
+var current_clocks: clock_tree.Clock_Output = blk: {
+    const out = clock_tree.get_clocks(microzig.options.hal.rcc_clock_config) catch unreachable;
+    break :blk out.clock;
+};
 
-pub fn apply(comptime _: Config) ClockInitError!void {
-    // Keep the boot clock tree. This is enough for current Daisy examples.
+fn to_u32(value: ?f32, default: u32) u32 {
+    return if (value) |v| @intFromFloat(v) else default;
+}
+
+fn list_get_u32(item: anytype) u32 {
+    const value = item.get();
+    return switch (@typeInfo(@TypeOf(value))) {
+        .float => @intFromFloat(value),
+        else => @intCast(value),
+    };
+}
+
+fn hpre_from_div(div: u32) ClockInitError!HPRE {
+    return switch (div) {
+        1 => .Div1,
+        2 => .Div2,
+        4 => .Div4,
+        8 => .Div8,
+        16 => .Div16,
+        64 => .Div64,
+        128 => .Div128,
+        256 => .Div256,
+        512 => .Div512,
+        else => error.UnsupportedClockConfig,
+    };
+}
+
+fn ppre_from_div(div: u32) ClockInitError!PPRE {
+    return switch (div) {
+        1 => .Div1,
+        2 => .Div2,
+        4 => .Div4,
+        8 => .Div8,
+        16 => .Div16,
+        else => error.UnsupportedClockConfig,
+    };
+}
+
+fn hsidiv_from_div(div: u32) ClockInitError!HSIDIV {
+    return switch (div) {
+        1 => .Div1,
+        2 => .Div2,
+        4 => .Div4,
+        8 => .Div8,
+        else => error.UnsupportedClockConfig,
+    };
+}
+
+fn sw_from_source_idx(idx: usize) ClockInitError!SW {
+    return switch (idx) {
+        0 => .HSI,
+        1 => .CSI,
+        2 => .HSE,
+        3 => .PLL1_P,
+        else => error.UnsupportedClockConfig,
+    };
+}
+
+fn pllsrc_from_idx(idx: usize) ClockInitError!PLLSRC {
+    return switch (idx) {
+        0 => .HSI,
+        1 => .CSI,
+        2 => .HSE,
+        else => error.UnsupportedClockConfig,
+    };
+}
+
+fn pll_m_from_div(div: u32) ClockInitError!PLLM {
+    if (div < 1 or div > 63) return error.UnsupportedClockConfig;
+    return @enumFromInt(div);
+}
+
+fn pll_n_from_mul(mul: u32) ClockInitError!PLLN {
+    if (mul < 4 or mul > 512) return error.UnsupportedClockConfig;
+    return @enumFromInt(mul - 1);
+}
+
+fn pll_div_from_div(div: u32) ClockInitError!PLLDIV {
+    if (div < 1 or div > 128) return error.UnsupportedClockConfig;
+    return @enumFromInt(div - 1);
+}
+
+fn pwr_vos_from_clocktree(scale: anytype) ClockInitError!VOS {
+    return switch (scale) {
+        .PWR_REGULATOR_VOLTAGE_SCALE3 => .Scale3,
+        .PWR_REGULATOR_VOLTAGE_SCALE2 => .Scale2,
+        .PWR_REGULATOR_VOLTAGE_SCALE1 => .Scale1,
+        .PWR_REGULATOR_VOLTAGE_SCALE0 => error.UnsupportedClockConfig,
+    };
+}
+
+fn flash_latency_from_clocktree(latency: anytype) u3 {
+    return switch (latency) {
+        .FLASH_LATENCY_0 => 0,
+        .FLASH_LATENCY_1 => 1,
+        .FLASH_LATENCY_2 => 2,
+        .FLASH_LATENCY_3 => 3,
+        .FLASH_LATENCY_4 => 4,
+    };
+}
+
+fn apply_internal(config: anytype) ClockInitError!void {
+    if (config.PWR_Regulator_Voltage_Scale) |scale| {
+        PWR.D3CR.modify(.{ .VOS = try pwr_vos_from_clocktree(scale) });
+        while (PWR.D3CR.read().VOSRDY == 0) {
+            asm volatile ("nop");
+        }
+    }
+
+    if (config.FLatency) |latency| {
+        FLASH.ACR.modify(.{ .LATENCY = flash_latency_from_clocktree(latency) });
+    }
+
+    if (config.flags.EnableHSE) {
+        RCC.CR.modify(.{ .HSEBYP = @intFromBool(config.flags.HSEByPass), .HSEON = 1 });
+        while (RCC.CR.read().HSERDY == 0) {
+            asm volatile ("nop");
+        }
+    }
+
+    if (config.HSIDiv) |div| {
+        RCC.CR.modify(.{ .HSIDIV = try hsidiv_from_div(list_get_u32(div)) });
+    }
+    RCC.CR.modify(.{ .HSION = 1 });
+    while (RCC.CR.read().HSIRDY == 0) {
+        asm volatile ("nop");
+    }
+
+    if (config.flags.PLLUsed) {
+        RCC.CR.modify(.{ .@"PLLON[0]" = 0 });
+        while (RCC.CR.read().@"PLLRDY[0]" != 0) {
+            asm volatile ("nop");
+        }
+
+        if (config.PLLSource) |src| {
+            RCC.PLLCKSELR.modify(.{ .PLLSRC = try pllsrc_from_idx(src.get()) });
+        }
+        if (config.DIVM1) |divm| {
+            RCC.PLLCKSELR.modify(.{ .@"DIVM[0]" = try pll_m_from_div(@intFromFloat(divm)) });
+        }
+        if (config.DIVN1) |divn| {
+            RCC.@"PLLDIVR[0]".modify_one("PLLN", try pll_n_from_mul(@intFromFloat(divn)));
+        }
+        if (config.DIVP1) |divp| {
+            RCC.@"PLLDIVR[0]".modify_one("PLLP", try pll_div_from_div(list_get_u32(divp)));
+        }
+        if (config.DIVQ1) |divq| {
+            RCC.@"PLLDIVR[0]".modify_one("PLLQ", try pll_div_from_div(@intFromFloat(divq)));
+        }
+        if (config.DIVR1) |divr| {
+            RCC.@"PLLDIVR[0]".modify_one("PLLR", try pll_div_from_div(@intFromFloat(divr)));
+        }
+
+        RCC.PLLCFGR.modify(.{
+            .@"DIVPEN[0]" = @intFromBool(config.DIVP1 != null),
+            .@"DIVQEN[0]" = @intFromBool(config.DIVQ1 != null),
+            .@"DIVREN[0]" = @intFromBool(config.DIVR1 != null),
+        });
+
+        RCC.CR.modify(.{ .@"PLLON[0]" = 1 });
+        while (RCC.CR.read().@"PLLRDY[0]" == 0) {
+            asm volatile ("nop");
+        }
+    }
+
+    if (config.HPRE) |hpre| {
+        RCC.D1CFGR.modify(.{ .HPRE = try hpre_from_div(list_get_u32(hpre)) });
+    }
+    if (config.D1CPRE) |d1cpre| {
+        RCC.D1CFGR.modify(.{ .D1CPRE = try hpre_from_div(list_get_u32(d1cpre)) });
+    }
+    if (config.D1PPRE) |d1ppre| {
+        RCC.D1CFGR.modify(.{ .D1PPRE = try ppre_from_div(list_get_u32(d1ppre)) });
+    }
+    if (config.D2PPRE1) |d2ppre1| {
+        RCC.D2CFGR.modify(.{ .D2PPRE1 = try ppre_from_div(list_get_u32(d2ppre1)) });
+    }
+    if (config.D2PPRE2) |d2ppre2| {
+        RCC.D2CFGR.modify(.{ .D2PPRE2 = try ppre_from_div(list_get_u32(d2ppre2)) });
+    }
+    if (config.D3PPRE) |d3ppre| {
+        RCC.D3CFGR.modify(.{ .D3PPRE = try ppre_from_div(list_get_u32(d3ppre)) });
+    }
+
+    if (config.SYSCLKSource) |source| {
+        const sw = try sw_from_source_idx(source.get());
+        RCC.CFGR.modify(.{ .SW = sw });
+        while (RCC.CFGR.read().SWS != sw) {
+            asm volatile ("nop");
+        }
+    }
+}
+
+pub fn apply(comptime config: Config) ClockInitError!clock_tree.Clock_Output {
+    const out_data = comptime clock_tree.get_clocks(config) catch unreachable;
+    try apply_internal(out_data.config);
+    current_clocks = out_data.clock;
+    return out_data.clock;
 }
 
 pub inline fn get_sys_clk() u32 {
-    return sys_clk_hz;
+    return @intFromFloat(current_clocks.SysCLKOutput);
 }
 
 fn hpre_div(hpre: HPRE) u32 {
@@ -62,14 +271,10 @@ fn timer_kernel_from_pclk(pclk: u32, ppre: PPRE) u32 {
 
 pub fn get_clock(comptime source: Peripherals) u32 {
     const peri_name = @tagName(source);
-    const d1 = RCC.D1CFGR.read();
-    const d2 = RCC.D2CFGR.read();
-    const d3 = RCC.D3CFGR.read();
-
-    const hclk = sys_clk_hz / hpre_div(d1.HPRE);
-    const pclk1 = hclk / ppre_div(d2.D2PPRE1);
-    const pclk2 = hclk / ppre_div(d2.D2PPRE2);
-    const pclk4 = hclk / ppre_div(d3.D3PPRE);
+    const hclk: u32 = @intFromFloat(current_clocks.AHBOutput);
+    const pclk1: u32 = @intFromFloat(current_clocks.APB1Output);
+    const pclk2: u32 = @intFromFloat(current_clocks.APB2Output);
+    const pclk4: u32 = @intFromFloat(current_clocks.APB4Output);
 
     if (comptime util.match_name(peri_name, &.{
         "TIM2",
@@ -82,7 +287,7 @@ pub fn get_clock(comptime source: Peripherals) u32 {
         "TIM13",
         "TIM14",
     })) {
-        return timer_kernel_from_pclk(pclk1, d2.D2PPRE1);
+        return to_u32(current_clocks.Tim1Output, pclk1);
     }
 
     if (comptime util.match_name(peri_name, &.{
@@ -92,7 +297,7 @@ pub fn get_clock(comptime source: Peripherals) u32 {
         "TIM16",
         "TIM17",
     })) {
-        return timer_kernel_from_pclk(pclk2, d2.D2PPRE2);
+        return to_u32(current_clocks.Tim2Output, pclk2);
     }
 
     if (comptime util.match_name(peri_name, &.{
@@ -105,20 +310,33 @@ pub fn get_clock(comptime source: Peripherals) u32 {
         "I2C1",
         "I2C2",
         "I2C3",
-        "SPI2",
         "SPI3",
     })) {
-        return pclk1;
+        return to_u32(current_clocks.I2C123output, pclk1);
+    }
+
+    if (comptime util.match_name(peri_name, &.{
+        "SPI2",
+    })) {
+        return to_u32(current_clocks.SPI123output, pclk1);
     }
 
     if (comptime util.match_name(peri_name, &.{
         "USART1",
         "USART6",
         "SPI1",
+    })) {
+        return if (util.match_name(peri_name, &.{ "USART1", "USART6" }))
+            to_u32(current_clocks.USART16output, pclk2)
+        else
+            to_u32(current_clocks.SPI123output, pclk2);
+    }
+
+    if (comptime util.match_name(peri_name, &.{
         "SPI4",
         "SPI5",
     })) {
-        return pclk2;
+        return to_u32(current_clocks.SPI45output, pclk2);
     }
 
     if (comptime util.match_name(peri_name, &.{
@@ -132,6 +350,10 @@ pub fn get_clock(comptime source: Peripherals) u32 {
         "RTCAPB",
         "SYSCFG",
     })) {
+        if (comptime util.match_name(peri_name, &.{"LPUART1"})) return to_u32(current_clocks.LPUART1output, pclk4);
+        if (comptime util.match_name(peri_name, &.{"I2C4"})) return to_u32(current_clocks.I2C4output, pclk4);
+        if (comptime util.match_name(peri_name, &.{"SPI6"})) return to_u32(current_clocks.SPI6output, pclk4);
+        if (comptime util.match_name(peri_name, &.{ "LPTIM2", "LPTIM3", "LPTIM4", "LPTIM5" })) return to_u32(current_clocks.LPTIM345output, pclk4);
         return pclk4;
     }
 
@@ -143,16 +365,19 @@ pub fn get_clock(comptime source: Peripherals) u32 {
         "CRC",
         "ADC",
     })) {
+        if (comptime util.match_name(peri_name, &.{"GPIO"})) return to_u32(current_clocks.AHB4Output, hclk);
+        if (comptime util.match_name(peri_name, &.{ "DMA1", "DMA2" })) return to_u32(current_clocks.AHB12Output, hclk);
+        if (comptime util.match_name(peri_name, &.{"ADC"})) return to_u32(current_clocks.ADCoutput, hclk);
         return hclk;
     }
 
     if (comptime util.match_name(peri_name, &.{
         "RTC",
     })) {
-        return 32_000;
+        return to_u32(current_clocks.RTCOutput, 32_000);
     }
 
-    return sys_clk_hz;
+    return get_sys_clk();
 }
 
 pub fn set_clock(comptime peri: Peripherals, state: u1) void {
