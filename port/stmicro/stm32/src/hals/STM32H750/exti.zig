@@ -28,7 +28,11 @@ pub const pendingLine = packed struct(u32) {
     line_13: u1 = 0,
     line_14: u1 = 0,
     line_15: u1 = 0,
-    rest: u16 = 0,
+    line_16: u1 = 0,
+    line_17: u1 = 0,
+    line_18: u1 = 0,
+    line_19: u1 = 0,
+    rest: u12 = 0,
 };
 
 pub const Config = struct {

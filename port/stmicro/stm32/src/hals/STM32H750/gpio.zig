@@ -1,5 +1,7 @@
 const microzig = @import("microzig");
 
+pub const peripherals = microzig.chip.peripherals;
+
 const gpio_v2 = microzig.chip.types.peripherals.gpio_v2;
 const MODER = gpio_v2.MODER;
 const PUPDR = gpio_v2.PUPDR;
@@ -84,7 +86,7 @@ pub const Pin = enum(usize) {
         return @as(u32, 0b11) << (idx << 1);
     }
 
-    fn get_port(pin: Pin) *volatile gpio_v2.GPIO {
+    pub fn get_port(pin: Pin) *volatile gpio_v2.GPIO {
         return switch (@divFloor(@intFromEnum(pin), 16)) {
             0 => microzig.chip.peripherals.GPIOA,
             1 => microzig.chip.peripherals.GPIOB,

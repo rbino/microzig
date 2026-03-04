@@ -617,7 +617,7 @@ pub fn reset_bus(bus: Bus) void {
 pub fn set_clock(comptime peri: Peripherals, state: u1) void {
     const peri_name = @tagName(peri);
     if (util.match_name(peri_name, &.{"RTC"})) {
-        RCC.BDCR.modify(.{ .RTCEN = state });
+        enable_rtc(state != 0);
         return;
     }
 
@@ -731,4 +731,8 @@ pub fn enable_clock(comptime peri: Peripherals) void {
 
 pub fn disable_clock(comptime peri: Peripherals) void {
     set_clock(peri, 0);
+}
+
+pub fn enable_dma(index: enums.DMA_Type) void {
+    enable_clock(enums.to_peripheral(index));
 }

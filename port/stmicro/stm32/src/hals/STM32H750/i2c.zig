@@ -153,7 +153,7 @@ pub const I2C = struct {
             .SCLH = sclh,
         });
 
-        regs.ICR.raw = 0xFFFF_FFFF;
+        i2c.clear_errors();
         regs.CR1.modify(.{ .PE = 1 });
     }
 
@@ -171,7 +171,17 @@ pub const I2C = struct {
     }
 
     pub fn clear_errors(i2c: *const I2C) void {
-        i2c.regs.ICR.raw = 0xFFFF_FFFF;
+        i2c.regs.ICR.modify(.{
+            .ADDRCF = 1,
+            .NACKCF = 1,
+            .STOPCF = 1,
+            .BERRCF = 1,
+            .ARLOCF = 1,
+            .OVRCF = 1,
+            .PECCF = 1,
+            .TIMOUTCF = 1,
+            .ALERTCF = 1,
+        });
     }
 
     fn set_address(address: Address) struct {
@@ -206,7 +216,7 @@ pub const I2C = struct {
         const regs = i2c.regs;
         const addr = set_address(address);
 
-        regs.ICR.raw = 0xFFFF_FFFF;
+        i2c.clear_errors();
         regs.CR2.modify(.{
             .SADD = addr.sadd,
             .ADD10 = @as(ADDMODE, @enumFromInt(addr.add10)),
@@ -229,7 +239,7 @@ pub const I2C = struct {
         const regs = i2c.regs;
         const addr = set_address(address);
 
-        regs.ICR.raw = 0xFFFF_FFFF;
+        i2c.clear_errors();
         regs.CR2.modify(.{
             .SADD = addr.sadd,
             .ADD10 = @as(ADDMODE, @enumFromInt(addr.add10)),

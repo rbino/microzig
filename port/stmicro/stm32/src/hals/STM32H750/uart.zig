@@ -7,6 +7,7 @@ const mdf = microzig.drivers;
 const Duration = mdf.time.Duration;
 const Deadline = mdf.time.Deadline;
 const USART_Peripheral = microzig.chip.types.peripherals.usart_v4.USART;
+const HW_STOP = microzig.chip.types.peripherals.usart_v4.STOP;
 
 pub const WordBits = enum {
     eight,
@@ -110,32 +111,32 @@ pub const UART = struct {
         regs.CR2.raw = 0;
         regs.CR3.raw = 0;
 
-        regs.BRR.raw = div;
+        regs.BRR.modify(.{ .BRR = @as(u16, @intCast(div)) });
 
         switch (config.parity) {
-            .none => {},
-            .even => regs.CR1.raw |= @as(u32, 1) << 10,
-            .odd => regs.CR1.raw |= (@as(u32, 1) << 10) | (@as(u32, 1) << 9),
+            .none => regs.CR1.modify(.{ .PCE = 0 }),
+            .even => regs.CR1.modify(.{ .PCE = 1, .PS = .Even }),
+            .odd => regs.CR1.modify(.{ .PCE = 1, .PS = .Odd }),
         }
 
-        regs.CR2.raw |= (@as(u32, @intFromEnum(config.stop_bits)) << 12);
+        regs.CR2.modify(.{ .STOP = @as(HW_STOP, @enumFromInt(@intFromEnum(config.stop_bits))) });
 
         switch (config.flow_control) {
-            .none => {},
-            .CTS => regs.CR3.raw |= (@as(u32, 1) << 9),
-            .RTS => regs.CR3.raw |= (@as(u32, 1) << 8),
-            .CTS_RTS => regs.CR3.raw |= (@as(u32, 1) << 8) | (@as(u32, 1) << 9),
+            .none => regs.CR3.modify(.{ .CTSE = 0, .RTSE = 0 }),
+            .CTS => regs.CR3.modify(.{ .CTSE = 1, .RTSE = 0 }),
+            .RTS => regs.CR3.modify(.{ .CTSE = 0, .RTSE = 1 }),
+            .CTS_RTS => regs.CR3.modify(.{ .CTSE = 1, .RTSE = 1 }),
         }
 
-        regs.CR1.raw |= (@as(u32, 1) << 0) | (@as(u32, 1) << 2) | (@as(u32, 1) << 3);
+        regs.CR1.modify(.{ .UE = 1, .RE = 1, .TE = 1 });
     }
 
-    inline fn is_writeable(uart: *const UART) bool {
-        return (uart.regs.ISR.raw & (@as(u32, 1) << 7)) != 0;
+    pub inline fn is_writeable(uart: *const UART) bool {
+        return uart.regs.ISR.read().TXE == 1;
     }
 
-    inline fn is_readable(uart: *const UART) bool {
-        return (uart.regs.ISR.raw & (@as(u32, 1) << 5)) != 0;
+    pub inline fn is_readable(uart: *const UART) bool {
+        return uart.regs.ISR.read().RXNE == 1;
     }
 
     pub fn writev_blocking(uart: *const UART, payloads: []const []const u8, timeout: ?Duration) TransmitError!usize {
@@ -147,7 +148,7 @@ pub const UART = struct {
                 while (!uart.is_writeable()) {
                     if (deadline.is_reached_by(time.get_time_since_boot())) return error.Timeout;
                 }
-                uart.regs.TDR.raw = b;
+                uart.regs.TDR.modify(.{ .DR = b });
                 n += 1;
             }
         }
@@ -164,13 +165,13 @@ pub const UART = struct {
                     if (deadline.is_reached_by(time.get_time_since_boot())) return n;
                 }
 
-                const isr = uart.regs.ISR.raw;
-                if ((isr & (@as(u32, 1) << 3)) != 0) return error.OverrunError;
-                if ((isr & (@as(u32, 1) << 2)) != 0) return error.NoiseError;
-                if ((isr & (@as(u32, 1) << 1)) != 0) return error.FramingError;
-                if ((isr & (@as(u32, 1) << 0)) != 0) return error.ParityError;
+                const isr = uart.regs.ISR.read();
+                if (isr.ORE == 1) return error.OverrunError;
+                if (isr.NE == 1) return error.NoiseError;
+                if (isr.FE == 1) return error.FramingError;
+                if (isr.PE == 1) return error.ParityError;
 
-                b.* = @intCast(uart.regs.RDR.raw & 0xFF);
+                b.* = @intCast(uart.regs.RDR.read().DR);
                 n += 1;
             }
         }
@@ -194,18 +195,18 @@ pub const UART = struct {
         return .{ .context = uart };
     }
 
-    pub fn clear_errors(uart: *const UART) void {
+    pub inline fn clear_errors(uart: *const UART) void {
         const regs = uart.regs;
-        regs.ICR.raw = (@as(u32, 1) << 0) | (@as(u32, 1) << 1) | (@as(u32, 1) << 2) | (@as(u32, 1) << 3);
+        regs.ICR.modify(.{ .PE = 1, .FE = 1, .NE = 1, .ORE = 1 });
     }
 
     pub fn get_errors(uart: *const UART) ErrorStates {
-        const isr = uart.regs.ISR.raw;
+        const isr = uart.regs.ISR.read();
         return .{
-            .overrun_error = (isr & (@as(u32, 1) << 3)) != 0,
-            .noise_error = (isr & (@as(u32, 1) << 2)) != 0,
-            .framing_error = (isr & (@as(u32, 1) << 1)) != 0,
-            .parity_error = (isr & (@as(u32, 1) << 0)) != 0,
+            .overrun_error = isr.ORE == 1,
+            .noise_error = isr.NE == 1,
+            .framing_error = isr.FE == 1,
+            .parity_error = isr.PE == 1,
         };
     }
 

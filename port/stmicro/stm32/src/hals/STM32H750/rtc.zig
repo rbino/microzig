@@ -1,9 +1,9 @@
 const microzig = @import("microzig");
 const rcc = @import("rcc.zig");
+const exti = @import("exti.zig");
 const RCC = microzig.chip.peripherals.RCC;
 const PWR = microzig.chip.peripherals.PWR;
 const RTC = microzig.chip.peripherals.RTC;
-const EXTI = microzig.chip.peripherals.EXTI;
 
 pub const enable = rcc.enable_rtc;
 pub const is_running = rcc.rtc_running;
@@ -94,11 +94,11 @@ pub fn apply_interrupts(config: InterruptConfig) void {
             .WUTIE = 1,
             .WUTE = 1,
         });
-        EXTI.RTSR.raw |= (@as(u32, 1) << 19);
-        EXTI.IMR.raw |= (@as(u32, 1) << 19);
+        exti.set_line_edge(19, .rising);
+        exti.set_interrupt(19, true);
     } else {
         RTC.CR.modify(.{ .WUTIE = 0, .WUTE = 0 });
-        EXTI.IMR.raw &= ~(@as(u32, 1) << 19);
+        exti.set_interrupt(19, false);
     }
 
     enable_write_protection();
@@ -126,7 +126,7 @@ pub fn clear_events(events: Events) void {
     disable_write_protection();
     if (events.second) {
         RTC.ISR.modify(.{ .WUTF = 0 });
-        EXTI.PR.raw = (@as(u32, 1) << 19);
+        exti.clear_pending(.{ .line_19 = 1 });
     }
     if (events.alarm) {
         RTC.ISR.modify(.{ .@"ALRF[0]" = 0 });
