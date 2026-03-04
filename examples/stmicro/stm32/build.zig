@@ -15,6 +15,15 @@ pub fn build(b: *std.Build) void {
 
     const available_examples = [_]Example{
         .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "DaisySeed_Blinky", .file = "src/blinky.zig" },
+        .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_EXTI", .file = "src/daisy_seed/EXTI.zig" },
+        .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_gpio", .file = "src/daisy_seed/gpio.zig" },
+        .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_i2c", .file = "src/daisy_seed/i2c.zig" },
+        .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_rcc", .file = "src/daisy_seed/rcc.zig" },
+        .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_rtc", .file = "src/daisy_seed/rtc.zig" },
+        .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_spi", .file = "src/daisy_seed/spi.zig" },
+        .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_timer", .file = "src/daisy_seed/timer.zig" },
+        .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_uart_echo", .file = "src/daisy_seed/uart_echo.zig" },
+        .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_uart_log", .file = "src/daisy_seed/uart_log.zig" },
         .{ .target = stm32.boards.stm32f303nucleo, .name = "STM32F303nucleo_Blinky", .file = "src/blinky.zig" },
         .{ .target = stm32.boards.stm32f3discovery, .name = "STM32F3discovery", .file = "src/blinky.zig" },
         // TODO: stm32.pins.GlobalConfiguration is not available on those targets
@@ -75,6 +84,8 @@ pub fn build(b: *std.Build) void {
 
         // For debugging, we also always install the firmware as an ELF file
         mb.install_firmware(fw, .{ .format = .elf });
+
+        mb.install_firmware(fw, .{ .format = .{ .dfu = .{} } });
     }
 }
 

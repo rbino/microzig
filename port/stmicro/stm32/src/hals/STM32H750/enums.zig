@@ -1,3 +1,6 @@
+const util = @import("../common/util.zig");
+const microzig = @import("microzig");
+
 // Any peripheral that must be enable in RCC.
 pub const Peripherals = util.create_peripheral_enum(&.{
     "DMA",
