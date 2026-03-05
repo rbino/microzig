@@ -24,9 +24,11 @@ pub fn build(b: *std.Build) void {
         .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_timer", .file = "src/daisy_seed/timer.zig" },
         .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_uart_echo", .file = "src/daisy_seed/uart_echo.zig" },
         .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_uart_log", .file = "src/daisy_seed/uart_log.zig" },
-        .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_examples_adc", .file = "src/daisy_seed/daisy_examples/adc.zig" },
+        .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_adc", .file = "src/daisy_seed/adc.zig" },
         .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_examples_button", .file = "src/daisy_seed/daisy_examples/button.zig" },
         .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_examples_knob", .file = "src/daisy_seed/daisy_examples/knob.zig" },
+        .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_examples_osc", .file = "src/daisy_seed/daisy_examples/osc.zig" },
+        .{ .target = stm32.boards.electrosmith.daisy_seed, .name = "Daisy_examples_usb_midi", .file = "src/daisy_seed/daisy_examples/usb_midi.zig" },
         .{ .target = stm32.boards.stm32f303nucleo, .name = "STM32F303nucleo_Blinky", .file = "src/blinky.zig" },
         .{ .target = stm32.boards.stm32f3discovery, .name = "STM32F3discovery", .file = "src/blinky.zig" },
         // TODO: stm32.pins.GlobalConfiguration is not available on those targets

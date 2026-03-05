@@ -14,6 +14,7 @@ pub const Peripherals = util.create_peripheral_enum(&.{
     "ADC",
     "TIM",
     "SPI",
+    "SAI",
     "USART",
     "WWDG",
     "UART",
@@ -30,6 +31,7 @@ pub const Peripherals = util.create_peripheral_enum(&.{
 pub const UART_Type = util.sub_peripheral_enum(Peripherals, &.{ "USART", "UART", "LPUART" }, null);
 pub const I2C_Type = util.sub_peripheral_enum(Peripherals, &.{"I2C"}, null);
 pub const SPI_Type = util.sub_peripheral_enum(Peripherals, &.{"SPI"}, null);
+pub const SAI_Type = util.sub_peripheral_enum(Peripherals, &.{"SAI"}, null);
 pub const DMA_Type = util.sub_peripheral_enum(Peripherals, &.{"DMA"}, null);
 pub const TIMGP16_Type = util.sub_peripheral_enum(Peripherals, &.{"TIM"}, "TIM_GP16");
 pub const ADC_Type = util.sub_peripheral_enum(Peripherals, &.{"ADC"}, null);
@@ -39,6 +41,7 @@ pub fn to_peripheral(comptime val: anytype) Peripherals {
         UART_Type,
         I2C_Type,
         SPI_Type,
+        SAI_Type,
         DMA_Type,
         TIMGP16_Type,
         ADC_Type,
@@ -57,6 +60,7 @@ pub fn base_perihperal_index(comptime val: anytype) u32 {
         UART_Type => @intFromEnum(val) - @intFromEnum(Peripherals.USART1),
         I2C_Type => @intFromEnum(val) - @intFromEnum(Peripherals.I2C1),
         SPI_Type => @intFromEnum(val) - @intFromEnum(Peripherals.SPI1),
+        SAI_Type => @intFromEnum(val) - @intFromEnum(Peripherals.SAI1),
         DMA_Type => @intFromEnum(val) - @intFromEnum(Peripherals.DMA1),
         else => @panic("Index peripheral is only for multiple index peripherals"),
     };

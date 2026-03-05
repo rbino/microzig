@@ -88,6 +88,22 @@ pub const SPI = struct {
         self.spi.IFCR.modify(.{ .EOTC = 1 });
     }
 
+    pub fn write_u16be_blocking(self: *const SPI, data: []const u16) void {
+        self.spi.CR1.modify(.{ .CSTART = 1 });
+        for (data) |word| {
+            while (!self.check_tx()) {}
+            self.spi.TXDR8 = @intCast(word >> 8);
+            while (!self.check_tx()) {}
+            self.spi.TXDR8 = @truncate(word);
+        }
+
+        while (self.check_rx()) {
+            std.mem.doNotOptimizeAway(self.spi.RXDR8);
+        }
+        self.busy_wait();
+        self.spi.IFCR.modify(.{ .EOTC = 1 });
+    }
+
     pub fn read_blocking(self: *const SPI, data: []u8) void {
         self.spi.CR1.modify(.{ .CSTART = 1 });
         for (data) |*byte| {

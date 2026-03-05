@@ -145,6 +145,8 @@ pub const Pin = enum(usize) {
             21 => 5, // PB5 SPI1_MOSI
             106 => 5, // PG10 SPI1_NSS
             107 => 5, // PG11 SPI1_SCK
+            66, 67, 68, 69, 70 => 6, // PE2..PE6 SAI1 (MCLK_A, SD_B, FS_A, SCK_A, SD_A)
+            11, 12 => 10, // PA11/PA12 USB_OTG_FS DM/DP
             6, 7, 16, 17 => 2, // PA6/PA7/PB0/PB1 TIM3_CH1..CH4
             else => null,
         };

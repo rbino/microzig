@@ -18,6 +18,8 @@ pub fn init_timer(comptime tim: timer.Instances) void {
         if (tim_id > 5) @compileError("Only timer 2-5 are supported for now");
     }
 
+    rcc.ensure_applied();
+
     const tim_peripheral = @field(rcc.Peripherals, @tagName(tim));
     const clk = rcc.get_clock(tim_peripheral);
     rcc.enable_clock(tim_peripheral);

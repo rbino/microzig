@@ -9,6 +9,8 @@ const led = gpio.Pin.from_port(.C, 7); // Daisy onboard LED
 const button = gpio.Pin.from_port(.A, 2); // Daisy GPIO28
 
 pub fn main() !void {
+    _ = try rcc.apply(.{});
+
     rcc.enable_clock(.TIM3);
     rcc.enable_clock(.GPIOA);
     rcc.enable_clock(.GPIOC);

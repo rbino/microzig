@@ -1,9 +1,13 @@
 const microzig = @import("microzig");
 const enums = @import("./enums.zig");
-const time = @import("time.zig");
+const rcc = @import("./rcc.zig");
 
 const ADC_Perihperal = microzig.chip.types.peripherals.adc_v4.ADC;
 const ADC_Common = microzig.chip.types.peripherals.adccommon_v4.ADC_COMMON;
+const ADC_BOOST = microzig.chip.types.peripherals.adc_v4.BOOST;
+const ADC_CKMODE = microzig.chip.types.peripherals.adccommon_v4.CKMODE;
+const ADC_PRESC = microzig.chip.types.peripherals.adccommon_v4.PRESC;
+const RCC = microzig.chip.peripherals.RCC;
 const Instance = enums.ADC_Type;
 
 pub const SampleRate = enum(u3) {
@@ -20,10 +24,37 @@ pub const SampleRate = enum(u3) {
 pub const ReadError = error{
     InvalidChannel,
     ADCNotEnabled,
+    Timeout,
+};
+
+pub const EnableError = error{
+    DisableTimeout,
+    CalibrationTimeout,
+    ReadyTimeout,
 };
 
 pub var STAB_TIME: u32 = 1000;
 pub var STAB_VREFE_TIME: u32 = 1000;
+pub var ENABLE_TIMEOUT_SPINS: u32 = 20_000_000;
+pub var CONVERSION_TIMEOUT_SPINS: u32 = 20_000_000;
+pub var CALIBRATION_TIMEOUT_SPINS: u32 = 600_000_000;
+
+fn spin_delay_us(us: u32) void {
+    const sysclk = rcc.get_sys_clk();
+    const base = if (sysclk == 0) 64_000_000 else sysclk;
+    const loops_per_us = @max(@divFloor(base, 8_000_000), 1);
+    var left: u64 = @as(u64, us) * loops_per_us;
+    while (left != 0) : (left -= 1) {
+        asm volatile ("nop");
+    }
+}
+
+fn boost_for_clock(adc_clk_hz: u32) ADC_BOOST {
+    if (adc_clk_hz <= 6_250_000) return .LT6_25;
+    if (adc_clk_hz <= 12_500_000) return .LT12_5;
+    if (adc_clk_hz <= 25_000_000) return .LT25;
+    return .LT50;
+}
 
 fn sample_to_hw(rate: SampleRate) microzig.chip.types.peripherals.adc_v4.SAMPLE_TIME {
     return switch (rate) {
@@ -42,52 +73,110 @@ pub const ADC = struct {
     regs: *volatile ADC_Perihperal,
     common: *volatile ADC_Common,
 
-    pub fn enable(self: *const ADC) void {
+    pub fn enable(self: *const ADC) EnableError!void {
         const regs = self.regs;
+
+        var hclk_hz = rcc.get_clock(.GPIOA);
+        if (hclk_hz == 0) hclk_hz = rcc.get_sys_clk();
+        var adc_clk_hz = hclk_hz;
+        var ckmode: ADC_CKMODE = .SyncDiv4;
+        var presc: ADC_PRESC = .Div1;
+
+        if (hclk_hz > 200_000_000) {
+            RCC.CR.modify(.{ .HSION = 1 });
+            while (RCC.CR.read().HSIRDY == 0) {
+                asm volatile ("nop");
+            }
+
+            // Match STM32H7 HAL-style asynchronous ADC kernel clocking.
+            RCC.D1CCIPR.modify(.{ .PERSEL = .HSI });
+            RCC.D3CCIPR.modify(.{ .ADCSEL = .PER });
+            ckmode = .Asynchronous;
+            presc = .Div2;
+            adc_clk_hz = 32_000_000;
+        } else if (hclk_hz <= 50_000_000) {
+            ckmode = .SyncDiv1;
+            adc_clk_hz = hclk_hz;
+        } else if (hclk_hz <= 100_000_000) {
+            ckmode = .SyncDiv2;
+            adc_clk_hz = @divFloor(hclk_hz, 2);
+        } else {
+            ckmode = .SyncDiv4;
+            adc_clk_hz = @divFloor(hclk_hz, 4);
+        }
+
+        // HAL/libDaisy-style order: select ADC kernel clocking before calibration.
+        self.common.CCR.modify(.{
+            .CKMODE = ckmode,
+            .PRESC = presc,
+        });
+
+        regs.CR.modify(.{ .BOOST = boost_for_clock(adc_clk_hz) });
 
         regs.CR.modify(.{ .DEEPPWD = 0 });
         regs.CR.modify(.{ .ADVREGEN = 1 });
-        time.sleep_us(STAB_TIME);
+        spin_delay_us(STAB_TIME);
 
         if (regs.CR.read().ADEN == 1) {
             regs.CR.modify(.{ .ADDIS = 1 });
-            while (regs.CR.read().ADEN == 1) {
+            var disable_spins = ENABLE_TIMEOUT_SPINS;
+            while (regs.CR.read().ADEN == 1 and disable_spins != 0) : (disable_spins -= 1) {
                 asm volatile ("nop");
             }
+            if (disable_spins == 0) return error.DisableTimeout;
+        }
+
+        if (regs.CR.read().ADSTART == 1) {
+            regs.CR.modify(.{ .ADSTP = .Stop });
+            var stop_spins = ENABLE_TIMEOUT_SPINS;
+            while (regs.CR.read().ADSTART == 1 and stop_spins != 0) : (stop_spins -= 1) {
+                asm volatile ("nop");
+            }
+            if (stop_spins == 0) return error.DisableTimeout;
         }
 
         regs.CR.modify(.{
             .ADCALDIF = .SingleEnded,
             .ADCAL = 1,
         });
-        while (regs.CR.read().ADCAL == 1) {
+        var calib_spins = CALIBRATION_TIMEOUT_SPINS;
+        while (regs.CR.read().ADCAL == 1 and calib_spins != 0) : (calib_spins -= 1) {
             asm volatile ("nop");
         }
+        if (calib_spins == 0) return error.CalibrationTimeout;
 
+        // Internal channels are enabled after calibration like libDaisy/HAL flow.
         self.common.CCR.modify(.{
             .VREFEN = 1,
             .VSENSEEN = 1,
         });
-        time.sleep_us(STAB_VREFE_TIME);
+        spin_delay_us(STAB_VREFE_TIME);
 
         regs.ISR.modify(.{ .ADRDY = 1, .EOC = 1, .EOS = 1, .OVR = 1 });
         regs.CR.modify(.{ .ADEN = 1 });
-        while (regs.ISR.read().ADRDY == 0) {
+        var ready_spins = ENABLE_TIMEOUT_SPINS;
+        while (regs.ISR.read().ADRDY == 0 and ready_spins != 0) : (ready_spins -= 1) {
+            if (regs.CR.read().ADEN == 0) {
+                regs.CR.modify(.{ .ADEN = 1 });
+            }
             asm volatile ("nop");
         }
+        if (ready_spins == 0) return error.ReadyTimeout;
     }
 
     pub fn disable(self: *const ADC) void {
         const regs = self.regs;
         if (regs.CR.read().ADSTART == 1) {
             regs.CR.modify(.{ .ADSTP = .Stop });
-            while (regs.CR.read().ADSTART == 1) {
+            var stop_spins = ENABLE_TIMEOUT_SPINS;
+            while (regs.CR.read().ADSTART == 1 and stop_spins != 0) : (stop_spins -= 1) {
                 asm volatile ("nop");
             }
         }
         if (regs.CR.read().ADEN == 1) {
             regs.CR.modify(.{ .ADDIS = 1 });
-            while (regs.CR.read().ADEN == 1) {
+            var disable_spins = ENABLE_TIMEOUT_SPINS;
+            while (regs.CR.read().ADEN == 1 and disable_spins != 0) : (disable_spins -= 1) {
                 asm volatile ("nop");
             }
         }
@@ -127,9 +216,11 @@ pub const ADC = struct {
         regs.ISR.modify(.{ .EOC = 1, .EOS = 1, .OVR = 1 });
         regs.CR.modify(.{ .ADSTART = 1 });
 
-        while (regs.ISR.read().EOC == 0) {
+        var eoc_spins = CONVERSION_TIMEOUT_SPINS;
+        while (regs.ISR.read().EOC == 0 and eoc_spins != 0) : (eoc_spins -= 1) {
             asm volatile ("nop");
         }
+        if (eoc_spins == 0) return ReadError.Timeout;
 
         return @truncate(regs.DR.read().RDATA);
     }
@@ -182,15 +273,19 @@ pub const ADC = struct {
         regs.CR.modify(.{ .ADSTART = 1 });
 
         for (to_read) |*data| {
-            while (regs.ISR.read().EOC == 0) {
+            var eoc_spins = CONVERSION_TIMEOUT_SPINS;
+            while (regs.ISR.read().EOC == 0 and eoc_spins != 0) : (eoc_spins -= 1) {
                 asm volatile ("nop");
             }
+            if (eoc_spins == 0) return ReadError.Timeout;
             data.* = @truncate(regs.DR.read().RDATA);
         }
 
-        while (regs.ISR.read().EOS == 0) {
+        var eos_spins = CONVERSION_TIMEOUT_SPINS;
+        while (regs.ISR.read().EOS == 0 and eos_spins != 0) : (eos_spins -= 1) {
             asm volatile ("nop");
         }
+        if (eos_spins == 0) return ReadError.Timeout;
         regs.ISR.modify(.{ .EOC = 1, .EOS = 1 });
 
         return to_read;

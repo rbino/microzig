@@ -49,14 +49,32 @@ var current_clocks: clock_tree.Clock_Output = blk: {
     const out = clock_tree.get_clocks(microzig.options.hal.rcc_clock_config) catch unreachable;
     break :blk out.clock;
 };
+var clocks_applied: bool = false;
+
+pub fn ensure_applied() void {
+    if (!clocks_applied) {
+        _ = apply(microzig.options.hal.rcc_clock_config) catch unreachable;
+    }
+}
 
 fn enable_backup_domain_access() void {
     RCC.APB4ENR.modify(.{ .RTCAPBEN = 1 });
     PWR.CR1.modify(.{ .DBP = 1 });
 }
 
-fn to_u32(value: ?f32, default: u32) u32 {
-    return if (value) |v| @intFromFloat(v) else default;
+fn to_u32(value: anytype, default: u32) u32 {
+    return switch (@typeInfo(@TypeOf(value))) {
+        .optional => if (value) |v| to_u32(v, default) else default,
+        .float => blk: {
+            const out: u32 = @intFromFloat(value);
+            break :blk if (out == 0) default else out;
+        },
+        .int, .comptime_int => blk: {
+            const out: u32 = @intCast(value);
+            break :blk if (out == 0) default else out;
+        },
+        else => @compileError("Unsupported to_u32 input type"),
+    };
 }
 
 fn list_get_u32(item: anytype) u32 {
@@ -252,6 +270,7 @@ pub fn apply(comptime config: Config) ClockInitError!clock_tree.Clock_Output {
     const out_data = comptime clock_tree.get_clocks(config) catch unreachable;
     try apply_internal(out_data.config);
     current_clocks = out_data.clock;
+    clocks_applied = true;
     return out_data.clock;
 }
 
@@ -626,8 +645,9 @@ pub fn set_clock(comptime peri: Peripherals, state: u1) void {
         "ADC2",
     })) "ADC12EN" else if (util.match_name(peri_name, &.{
         "ADC3",
+    })) "ADC3EN" else if (util.match_name(peri_name, &.{
         "ADC4",
-    })) "ADC34EN" else if (util.match_name(peri_name, &.{
+    })) "ADC4EN" else if (util.match_name(peri_name, &.{
         "COMP1",
         "COMP2",
     })) "COMP12EN" else peri_name ++ "EN";
