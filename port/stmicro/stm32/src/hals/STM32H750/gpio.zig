@@ -16,6 +16,8 @@ pub const Port = enum {
     E,
     F,
     G,
+    H,
+    I,
 };
 
 pub const Function = enum {};
@@ -95,6 +97,8 @@ pub const Pin = enum(usize) {
             4 => microzig.chip.peripherals.GPIOE,
             5 => microzig.chip.peripherals.GPIOF,
             6 => microzig.chip.peripherals.GPIOG,
+            7 => microzig.chip.peripherals.GPIOH,
+            8 => microzig.chip.peripherals.GPIOI,
             else => @panic("Invalid GPIO port"),
         };
     }
@@ -138,6 +142,8 @@ pub const Pin = enum(usize) {
             10, 23 => 7, // PA10/PB7 USART1_RX
             24 => 4, // PB8 I2C1_SCL
             25 => 4, // PB9 I2C1_SDA
+            27 => 4, // PB11 I2C2_SDA
+            116 => 4, // PH4 I2C2_SCL
             29 => 5, // PB13 SPI2_SCK
             30 => 5, // PB14 SPI2_MISO
             31 => 5, // PB15 SPI2_MOSI

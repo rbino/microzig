@@ -1,5 +1,6 @@
 const microzig = @import("microzig");
 const enums = @import("./enums.zig");
+const rcc = microzig.chip.peripherals.RCC;
 
 const sai_v3 = microzig.chip.types.peripherals.sai_v3_4pdm;
 const SAI_Peripheral = sai_v3.SAI;
@@ -17,6 +18,8 @@ pub const Config = struct {
     data_size: sai_v3.DS = .Bit16,
     frame_length: u8 = 63,
     frame_sync_length: u7 = 31,
+    frame_sync_offset: sai_v3.FSOFF = .BeforeFirst,
+    frame_sync_polarity: sai_v3.FSPOL = .FallingEdge,
     first_bit_offset: u5 = 0,
     slot_size: sai_v3.SLOTSZ = .Bit32,
     // NBSLOT encodes slot_count - 1.
@@ -24,18 +27,21 @@ pub const Config = struct {
     slot_enable: sai_v3.SLOTEN = @enumFromInt(0x0003),
     clock_strobing: sai_v3.CKSTR = .FallingEdge,
     sync_mode: sai_v3.SYNCEN = .Asynchronous,
-    fifo_threshold: sai_v3.FTH = .Quarter1,
+    fifo_threshold: sai_v3.FTH = .Empty,
     output_drive: sai_v3.OUTDRIV = .Immediately,
-    no_divider: sai_v3.NODIV = .NoDiv,
-    master_clock_divider: u6 = 7,
+    no_divider: sai_v3.NODIV = .MasterClock,
+    // With PER=HSI(64MHz), divider 5 gives ~50kHz audio rate.
+    master_clock_divider: u6 = 4,
 };
 
 pub const SAI = struct {
+    instance: Instances,
     regs: *volatile SAI_Peripheral,
     channel: Channel,
 
     pub fn init(comptime sai_inst: Instances, comptime channel: Channel) SAI {
         return .{
+            .instance = sai_inst,
             .regs = enums.get_regs(SAI_Peripheral, sai_inst),
             .channel = channel,
         };
@@ -47,6 +53,20 @@ pub const SAI = struct {
 
     pub fn apply(self: *const SAI, config: Config) void {
         const block = self.audio_block();
+
+        // Ensure SAI kernel clock is present on H750 even without PLL3 setup.
+        if (self.channel == .A) {
+            rcc.CR.modify(.{ .HSION = 1 });
+            while (rcc.CR.read().HSIRDY == 0) {
+                asm volatile ("nop");
+            }
+            rcc.D1CCIPR.modify(.{ .PERSEL = .HSI });
+            switch (self.instance) {
+                .SAI1 => rcc.D2CCIP1R.modify(.{ .SAI1SEL = .PER }),
+                .SAI2, .SAI3 => rcc.D2CCIP1R.modify(.{ .SAI23SEL = .PER }),
+                .SAI4 => rcc.D3CCIPR.modify(.{ .SAI4ASEL = .PER }),
+            }
+        }
 
         block.CR1.raw = 0;
         block.CR2.raw = 0;
@@ -78,8 +98,8 @@ pub const SAI = struct {
             .FRL = config.frame_length,
             .FSALL = config.frame_sync_length,
             .FSDEF = 1,
-            .FSPOL = .FallingEdge,
-            .FSOFF = .BeforeFirst,
+            .FSPOL = config.frame_sync_polarity,
+            .FSOFF = config.frame_sync_offset,
         });
 
         block.SLOTR.modify(.{
