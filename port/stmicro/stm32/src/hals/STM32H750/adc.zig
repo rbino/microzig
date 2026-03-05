@@ -107,6 +107,7 @@ pub const ADC = struct {
 
         // HAL/libDaisy-style order: select ADC kernel clocking before calibration.
         self.common.CCR.modify(.{
+            .DUAL = .Independent,
             .CKMODE = ckmode,
             .PRESC = presc,
         });
@@ -155,21 +156,14 @@ pub const ADC = struct {
         });
         regs.CFGR2.modify(.{ .ROVSE = 0, .JOVSE = 0, .LSHIFT = 0 });
 
-        // Run H7-style single-ended calibration in two steps:
-        // 1) linearity calibration, 2) offset calibration (loads CALFACT).
+        // Match HAL/libDaisy sequence: single-ended linearity+offset calibration.
         regs.CR.modify(.{
             .ADCALLIN = 1,
             .ADCALDIF = .SingleEnded,
             .ADCAL = 1,
         });
         try wait_calibration_done(regs);
-
-        regs.CR.modify(.{
-            .ADCALLIN = 0,
-            .ADCALDIF = .SingleEnded,
-            .ADCAL = 1,
-        });
-        try wait_calibration_done(regs);
+        regs.CR.modify(.{ .ADCALLIN = 0 });
 
         // Internal channels are enabled after calibration like libDaisy/HAL flow.
         self.common.CCR.modify(.{
@@ -182,9 +176,6 @@ pub const ADC = struct {
         regs.CR.modify(.{ .ADEN = 1 });
         var ready_spins = ENABLE_TIMEOUT_SPINS;
         while (regs.ISR.read().ADRDY == 0 and ready_spins != 0) : (ready_spins -= 1) {
-            if (regs.CR.read().ADEN == 0) {
-                regs.CR.modify(.{ .ADEN = 1 });
-            }
             asm volatile ("nop");
         }
         if (ready_spins == 0) return error.ReadyTimeout;
