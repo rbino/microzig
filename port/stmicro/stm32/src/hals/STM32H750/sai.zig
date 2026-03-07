@@ -30,8 +30,8 @@ pub const Config = struct {
     fifo_threshold: sai_v3.FTH = .Empty,
     output_drive: sai_v3.OUTDRIV = .Immediately,
     no_divider: sai_v3.NODIV = .MasterClock,
-    // With PER=HSI(64MHz), divider 5 gives ~50kHz audio rate.
-    master_clock_divider: u6 = 4,
+    // With PER=HSI(64MHz), divider 5 targets ~50kHz (closest to 48kHz without PLL3).
+    master_clock_divider: u6 = 5,
 };
 
 pub const SAI = struct {
@@ -49,6 +49,16 @@ pub const SAI = struct {
 
     fn audio_block(self: *const SAI) *volatile CH {
         return &self.regs.CH[@intFromEnum(self.channel)];
+    }
+
+    fn apply_ckstr(mode: sai_v3.MODE, requested: sai_v3.CKSTR) sai_v3.CKSTR {
+        const is_tx = mode == .MasterTx or mode == .SlaveTx;
+        if (!is_tx) return requested;
+
+        return switch (requested) {
+            .RisingEdge => .FallingEdge,
+            .FallingEdge => .RisingEdge,
+        };
     }
 
     pub fn apply(self: *const SAI, config: Config) void {
@@ -78,7 +88,7 @@ pub const SAI = struct {
             .PRTCFG = .Free,
             .DS = config.data_size,
             .LSBFIRST = .MsbFirst,
-            .CKSTR = config.clock_strobing,
+            .CKSTR = apply_ckstr(config.mode, config.clock_strobing),
             .SYNCEN = config.sync_mode,
             .MONO = .Stereo,
             .OUTDRIV = config.output_drive,
@@ -102,10 +112,12 @@ pub const SAI = struct {
             .FSOFF = config.frame_sync_offset,
         });
 
+        const nbs: u4 = if (config.slot_count == 0) 0 else config.slot_count - 1;
+
         block.SLOTR.modify(.{
             .FBOFF = config.first_bit_offset,
             .SLOTSZ = config.slot_size,
-            .NBSLOT = config.slot_count,
+            .NBSLOT = nbs,
             .SLOTEN = config.slot_enable,
         });
 
@@ -140,6 +152,17 @@ pub const SAI = struct {
     pub fn write_stereo_i16_blocking(self: *const SAI, left: i16, right: i16) void {
         self.write_word_blocking(@as(u16, @bitCast(left)));
         self.write_word_blocking(@as(u16, @bitCast(right)));
+    }
+
+    pub fn write_stereo_i24_blocking(self: *const SAI, left: i32, right: i32) void {
+        self.write_word_blocking(@as(u32, @bitCast(left)));
+        self.write_word_blocking(@as(u32, @bitCast(right)));
+    }
+
+    pub fn read_word_nonblocking(self: *const SAI) ?u32 {
+        const block = self.audio_block();
+        if (block.SR.read().FLVL == .Empty) return null;
+        return block.DR.read().DATA;
     }
 
     pub fn write_interleaved_i16_blocking(self: *const SAI, data: []const i16) void {

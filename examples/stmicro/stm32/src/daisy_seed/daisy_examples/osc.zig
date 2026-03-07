@@ -27,7 +27,7 @@ const audio_sa = gpio.Pin.from_port(.E, 6);
 const audio_sb = gpio.Pin.from_port(.E, 3);
 
 const sample_rate: f32 = 48_000.0;
-const block_frames: usize = 32;
+const block_frames: usize = 512;
 
 fn wm8731_write(reg: u8, value: u16) !void {
     const address = stm32.i2c.Address.new(0x1A);
@@ -56,7 +56,7 @@ fn try_init_wm8731() bool {
     wm8731_write(0x04, 0x012) catch return false; // analog routing
     wm8731_write(0x05, 0x000) catch return false; // digital routing
     wm8731_write(0x06, 0x062) catch return false; // power management
-    wm8731_write(0x07, 0x001) catch return false; // 16-bit, left-justified, codec slave
+    wm8731_write(0x07, 0x009) catch return false; // 24-bit, left-justified, codec slave
     wm8731_write(0x08, 0x000) catch return false; // sample-rate control disabled
     wm8731_write(0x09, 0x000) catch return false; // active off
     wm8731_write(0x09, 0x001) catch return false; // active on
@@ -94,32 +94,32 @@ pub fn main() !void {
         sai_a.apply(.{
             .mode = .MasterRx,
             .sync_mode = .Asynchronous,
-            .clock_strobing = .RisingEdge,
-            .data_size = .Bit16,
-            .frame_length = 31,
-            .frame_sync_length = 15,
+            .clock_strobing = .FallingEdge,
+            .data_size = .Bit24,
+            .frame_length = 63,
+            .frame_sync_length = 31,
             .frame_sync_offset = .OnFirst,
-            .frame_sync_polarity = .FallingEdge,
-            .slot_size = .Bit16,
-            .slot_count = 1,
+            .frame_sync_polarity = .RisingEdge,
+            .slot_size = .Bit32,
+            .slot_count = 2,
             .slot_enable = @enumFromInt(0x0003),
             .no_divider = .MasterClock,
-            .master_clock_divider = 4,
+            .master_clock_divider = 5,
         });
         sai_b.apply(.{
             .mode = .SlaveTx,
             .sync_mode = .Internal,
-            .clock_strobing = .RisingEdge,
-            .data_size = .Bit16,
-            .frame_length = 31,
-            .frame_sync_length = 15,
+            .clock_strobing = .FallingEdge,
+            .data_size = .Bit24,
+            .frame_length = 63,
+            .frame_sync_length = 31,
             .frame_sync_offset = .OnFirst,
-            .frame_sync_polarity = .FallingEdge,
-            .slot_size = .Bit16,
-            .slot_count = 1,
+            .frame_sync_polarity = .RisingEdge,
+            .slot_size = .Bit32,
+            .slot_count = 2,
             .slot_enable = @enumFromInt(0x0003),
             .no_divider = .MasterClock,
-            .master_clock_divider = 4,
+            .master_clock_divider = 5,
         });
     } else {
         wm_sda.set_output_mode(.general_purpose_push_pull, .max_50MHz);
@@ -137,51 +137,53 @@ pub fn main() !void {
     adc.set_channel_sample_rate(4, .@"64.5");
     adc.load_sequence(&.{4});
 
-    var knob_buf: [1]u16 = .{0};
+    // The timer is only needed for startup delays; keep IRQ load out of the audio loop.
+    time.deinit();
+
+    // var knob_buf: [1]u16 = .{0};
 
     var osc = synth.Oscillator.init(sample_rate);
     var env = synth.AdEnv.init(sample_rate, 0.01, 0.4);
     env.min = 0.0;
-    env.max = 1.0;
+    env.max = 0.5;
 
     var stable: u1 = 1;
     var candidate: u1 = 1;
     var debounce_count: u8 = 0;
-    var control_div: u3 = 0;
+
+    osc.set_freq(880);
 
     while (true) {
-        if (control_div == 0) {
-            const value = (try adc.read_multiple_channels(&knob_buf))[0];
-            const midi = 24.0 + (@as(f32, @floatFromInt(value)) / 65535.0) * 72.0;
-            osc.set_freq(synth.mtof(midi));
+        // const value = (try adc.read_multiple_channels(&knob_buf))[0];
+        // const midi = 48.0 + (@as(f32, @floatFromInt(value)) / 65535.0) * 72.0;
+        // osc.set_freq(synth.mtof(midi));
 
-            const sample_gate: u1 = @truncate(gate.read());
-            if (sample_gate != candidate) {
-                candidate = sample_gate;
-                debounce_count = 0;
-            } else if (sample_gate != stable) {
-                debounce_count +%= 1;
-                if (debounce_count >= 5) {
-                    const previous = stable;
-                    stable = sample_gate;
-                    if (previous == 1 and stable == 0) {
-                        env.trigger();
-                    }
+        const sample_gate: u1 = @truncate(gate.read());
+        if (sample_gate != candidate) {
+            candidate = sample_gate;
+            debounce_count = 0;
+        } else if (sample_gate != stable) {
+            debounce_count +%= 1;
+            if (debounce_count >= 5) {
+                const previous = stable;
+                stable = sample_gate;
+                if (previous == 1 and stable == 0) {
+                    env.trigger();
                 }
             }
         }
 
-        control_div +%= 1;
-
-        var block: [block_frames]i16 = undefined;
-        for (&block) |*dst| {
+        for (0..block_frames) |_| {
             const sample = osc.process() * env.process();
-            dst.* = @intFromFloat(std.math.clamp(sample * 32767.0, -32767.0, 32767.0));
-        }
-        if (use_block_b) {
-            sai_b.write_mono_i16_blocking(&block);
-        } else {
-            sai_a.write_mono_i16_blocking(&block);
+            const out_i24: i32 = @intFromFloat(std.math.clamp(sample * 8_388_607.0, -8_388_607.0, 8_388_607.0));
+            if (use_block_b) {
+                sai_b.write_stereo_i24_blocking(out_i24, out_i24);
+                _ = sai_a.read_word_nonblocking();
+                _ = sai_a.read_word_nonblocking();
+            } else {
+                const out_i16: i16 = @intCast(out_i24 >> 8);
+                sai_a.write_stereo_i16_blocking(out_i16, out_i16);
+            }
         }
     }
 }
