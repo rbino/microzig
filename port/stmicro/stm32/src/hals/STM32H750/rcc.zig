@@ -33,6 +33,7 @@ pub const Bus = enum {
 pub const Peripherals = enums.Peripherals;
 const RCC = microzig.chip.peripherals.RCC;
 const PWR = microzig.chip.peripherals.PWR;
+const SYSCFG = microzig.chip.peripherals.SYSCFG;
 const FLASH = microzig.chip.peripherals.FLASH;
 const HPRE = microzig.chip.types.peripherals.rcc_h7rm0433.HPRE;
 const PPRE = microzig.chip.types.peripherals.rcc_h7rm0433.PPRE;
@@ -43,6 +44,9 @@ const HSIDIV = microzig.chip.types.peripherals.rcc_h7rm0433.HSIDIV;
 const PLLM = microzig.chip.types.peripherals.rcc_h7rm0433.PLLM;
 const PLLN = microzig.chip.types.peripherals.rcc_h7rm0433.PLLN;
 const PLLDIV = microzig.chip.types.peripherals.rcc_h7rm0433.PLLDIV;
+const PLLRGE = microzig.chip.types.peripherals.rcc_h7rm0433.PLLRGE;
+const PLLVCOSEL = microzig.chip.types.peripherals.rcc_h7rm0433.PLLVCOSEL;
+const SAISEL = microzig.chip.types.peripherals.rcc_h7rm0433.SAISEL;
 const VOS = microzig.chip.types.peripherals.pwr_h7rm0433.VOS;
 
 var current_clocks: clock_tree.Clock_Output = blk: {
@@ -67,6 +71,10 @@ fn to_u32(value: anytype, default: u32) u32 {
         .optional => if (value) |v| to_u32(v, default) else default,
         .float => blk: {
             const out: u32 = @intFromFloat(value);
+            break :blk if (out == 0) default else out;
+        },
+        .@"enum" => blk: {
+            const out: u32 = @intFromEnum(value);
             break :blk if (out == 0) default else out;
         },
         .int, .comptime_int => blk: {
@@ -155,6 +163,35 @@ fn pll_div_from_div(div: u32) ClockInitError!PLLDIV {
     return @enumFromInt(div - 1);
 }
 
+fn pll_rge_from_idx(idx: usize) ClockInitError!PLLRGE {
+    return switch (idx) {
+        0 => .Range1,
+        1 => .Range2,
+        2 => .Range4,
+        3 => .Range8,
+        else => error.UnsupportedClockConfig,
+    };
+}
+
+fn pll_vcosel_from_idx(idx: usize) ClockInitError!PLLVCOSEL {
+    return switch (idx) {
+        0 => .MediumVCO,
+        1 => .WideVCO,
+        else => error.UnsupportedClockConfig,
+    };
+}
+
+fn saisel_from_idx(idx: usize) ClockInitError!SAISEL {
+    return switch (idx) {
+        0 => .PLL1_Q,
+        1 => .PLL2_P,
+        2 => .PLL3_P,
+        3 => .I2S_CKIN,
+        4 => .PER,
+        else => error.UnsupportedClockConfig,
+    };
+}
+
 fn pwr_vos_from_clocktree(scale: anytype) ClockInitError!VOS {
     return switch (scale) {
         .PWR_REGULATOR_VOLTAGE_SCALE3 => .Scale3,
@@ -176,9 +213,24 @@ fn flash_latency_from_clocktree(latency: anytype) u3 {
 
 fn apply_internal(config: anytype) ClockInitError!void {
     if (config.PWR_Regulator_Voltage_Scale) |scale| {
-        PWR.D3CR.modify(.{ .VOS = try pwr_vos_from_clocktree(scale) });
-        while (PWR.D3CR.read().VOSRDY == 0) {
-            asm volatile ("nop");
+        // On STM32H750, Scale0 uses Scale1 + SYSCFG overdrive (ODEN).
+        RCC.APB4ENR.modify(.{ .SYSCFGEN = 1 });
+
+        if (scale == .PWR_REGULATOR_VOLTAGE_SCALE0) {
+            PWR.D3CR.modify(.{ .VOS = .Scale1 });
+            while (PWR.D3CR.read().VOSRDY == 0) {
+                asm volatile ("nop");
+            }
+            SYSCFG.PWRCR.modify(.{ .ODEN = 1 });
+            while (PWR.D3CR.read().VOSRDY == 0) {
+                asm volatile ("nop");
+            }
+        } else {
+            SYSCFG.PWRCR.modify(.{ .ODEN = 0 });
+            PWR.D3CR.modify(.{ .VOS = try pwr_vos_from_clocktree(scale) });
+            while (PWR.D3CR.read().VOSRDY == 0) {
+                asm volatile ("nop");
+            }
         }
     }
 
@@ -226,6 +278,17 @@ fn apply_internal(config: anytype) ClockInitError!void {
             RCC.@"PLLDIVR[0]".modify_one("PLLR", try pll_div_from_div(@intFromFloat(divr)));
         }
 
+        if (@hasField(@TypeOf(config), "PLL1_VCI_Range")) {
+            if (config.PLL1_VCI_Range) |vci| {
+                RCC.PLLCFGR.modify(.{ .@"PLLRGE[0]" = try pll_rge_from_idx(to_u32(vci, 0)) });
+            }
+        }
+        if (@hasField(@TypeOf(config), "PLL1_VCO_SEL")) {
+            if (config.PLL1_VCO_SEL) |vco| {
+                RCC.PLLCFGR.modify(.{ .@"PLLVCOSEL[0]" = try pll_vcosel_from_idx(to_u32(vco, 0)) });
+            }
+        }
+
         RCC.PLLCFGR.modify(.{
             .@"DIVPEN[0]" = @intFromBool(config.DIVP1 != null),
             .@"DIVQEN[0]" = @intFromBool(config.DIVQ1 != null),
@@ -235,6 +298,59 @@ fn apply_internal(config: anytype) ClockInitError!void {
         RCC.CR.modify(.{ .@"PLLON[0]" = 1 });
         while (RCC.CR.read().@"PLLRDY[0]" == 0) {
             asm volatile ("nop");
+        }
+    }
+
+    if (@hasField(@TypeOf(config), "DIVM3") and @hasField(@TypeOf(config), "DIVN3")) {
+        const cfg = config;
+        if (cfg.DIVM3 != null and cfg.DIVN3 != null) {
+            RCC.CR.modify(.{ .@"PLLON[2]" = 0 });
+            while (RCC.CR.read().@"PLLRDY[2]" != 0) {
+                asm volatile ("nop");
+            }
+
+            RCC.PLLCKSELR.modify(.{ .@"DIVM[2]" = try pll_m_from_div(to_u32(cfg.DIVM3.?, 1)) });
+            RCC.@"PLLDIVR[2]".modify_one("PLLN", try pll_n_from_mul(@intFromFloat(cfg.DIVN3.?)));
+
+            if (cfg.DIVP3) |divp| {
+                RCC.@"PLLDIVR[2]".modify_one("PLLP", try pll_div_from_div(to_u32(divp, 1)));
+            }
+            if (cfg.DIVQ3) |divq| {
+                RCC.@"PLLDIVR[2]".modify_one("PLLQ", try pll_div_from_div(to_u32(divq, 1)));
+            }
+            if (cfg.DIVR3) |divr| {
+                RCC.@"PLLDIVR[2]".modify_one("PLLR", try pll_div_from_div(to_u32(divr, 1)));
+            }
+
+            if (@hasField(@TypeOf(cfg), "PLL3_VCI_Range")) {
+                if (cfg.PLL3_VCI_Range) |vci| {
+                    RCC.PLLCFGR.modify(.{ .@"PLLRGE[2]" = try pll_rge_from_idx(to_u32(vci, 0)) });
+                }
+            }
+            if (@hasField(@TypeOf(cfg), "PLL3_VCO_SEL")) {
+                if (cfg.PLL3_VCO_SEL) |vco| {
+                    RCC.PLLCFGR.modify(.{ .@"PLLVCOSEL[2]" = try pll_vcosel_from_idx(to_u32(vco, 0)) });
+                }
+            }
+
+            RCC.PLLCFGR.modify(.{
+                .@"DIVPEN[2]" = @intFromBool(cfg.DIVP3 != null),
+                .@"DIVQEN[2]" = @intFromBool(cfg.DIVQ3 != null),
+                .@"DIVREN[2]" = @intFromBool(cfg.DIVR3 != null),
+            });
+
+            if (@hasField(@TypeOf(cfg), "PLL3FRACN")) {
+                if (cfg.PLL3FRACN) |fracn| {
+                    RCC.PLLCFGR.modify(.{ .@"PLLFRACEN[2]" = 0 });
+                    RCC.@"PLLFRACR[2]".modify(.{ .FRACN = @as(u13, @intCast(to_u32(fracn, 0) & 0x1FFF)) });
+                    RCC.PLLCFGR.modify(.{ .@"PLLFRACEN[2]" = 1 });
+                }
+            }
+
+            RCC.CR.modify(.{ .@"PLLON[2]" = 1 });
+            while (RCC.CR.read().@"PLLRDY[2]" == 0) {
+                asm volatile ("nop");
+            }
         }
     }
 
@@ -262,6 +378,18 @@ fn apply_internal(config: anytype) ClockInitError!void {
         RCC.CFGR.modify(.{ .SW = sw });
         while (RCC.CFGR.read().SWS != sw) {
             asm volatile ("nop");
+        }
+    }
+
+    if (@hasField(@TypeOf(config), "SAI1CLockSelection")) {
+        if (config.SAI1CLockSelection) |sel| {
+            RCC.D2CCIP1R.modify(.{ .SAI1SEL = try saisel_from_idx(sel.get()) });
+        }
+    }
+
+    if (@hasField(@TypeOf(config), "SAI23CLockSelection")) {
+        if (config.SAI23CLockSelection) |sel| {
+            RCC.D2CCIP1R.modify(.{ .SAI23SEL = try saisel_from_idx(sel.get()) });
         }
     }
 }

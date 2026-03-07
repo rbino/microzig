@@ -1,7 +1,5 @@
 const microzig = @import("microzig");
 const enums = @import("./enums.zig");
-const rcc = microzig.chip.peripherals.RCC;
-
 const sai_v3 = microzig.chip.types.peripherals.sai_v3_4pdm;
 const SAI_Peripheral = sai_v3.SAI;
 const CH = sai_v3.CH;
@@ -30,7 +28,7 @@ pub const Config = struct {
     fifo_threshold: sai_v3.FTH = .Empty,
     output_drive: sai_v3.OUTDRIV = .Immediately,
     no_divider: sai_v3.NODIV = .MasterClock,
-    // With PER=HSI(64MHz), divider 5 targets ~50kHz (closest to 48kHz without PLL3).
+    // MCK divider; effective sample rate depends on RCC SAI kernel clock selection.
     master_clock_divider: u6 = 5,
 };
 
@@ -63,20 +61,6 @@ pub const SAI = struct {
 
     pub fn apply(self: *const SAI, config: Config) void {
         const block = self.audio_block();
-
-        // Ensure SAI kernel clock is present on H750 even without PLL3 setup.
-        if (self.channel == .A) {
-            rcc.CR.modify(.{ .HSION = 1 });
-            while (rcc.CR.read().HSIRDY == 0) {
-                asm volatile ("nop");
-            }
-            rcc.D1CCIPR.modify(.{ .PERSEL = .HSI });
-            switch (self.instance) {
-                .SAI1 => rcc.D2CCIP1R.modify(.{ .SAI1SEL = .PER }),
-                .SAI2, .SAI3 => rcc.D2CCIP1R.modify(.{ .SAI23SEL = .PER }),
-                .SAI4 => rcc.D3CCIPR.modify(.{ .SAI4ASEL = .PER }),
-            }
-        }
 
         block.CR1.raw = 0;
         block.CR2.raw = 0;
