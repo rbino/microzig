@@ -1,6 +1,7 @@
 const std = @import("std");
 const microzig = @import("microzig");
 const synth = @import("synth.zig");
+const drivers = microzig.drivers;
 
 const stm32 = microzig.hal;
 const rcc = stm32.rcc;
@@ -26,6 +27,7 @@ pub const std_options: std.Options = .{
 
 const wm_scl = gpio.Pin.from_port(.H, 4);
 const wm_sda = gpio.Pin.from_port(.B, 11);
+const gate = gpio.Pin.from_port(.A, 2); // Daisy GPIO28 (seed::D28)
 
 const audio_mclk = gpio.Pin.from_port(.E, 2);
 const audio_fs = gpio.Pin.from_port(.E, 4);
@@ -171,6 +173,7 @@ pub fn main() !void {
     const sai_mck_divider = compute_mck_divider(sai_kernel_hz, sample_rate_hz);
 
     rcc.enable_clock(.TIM3);
+    rcc.enable_clock(.GPIOA);
     rcc.enable_clock(.GPIOE);
     rcc.enable_clock(.GPIOH);
     rcc.enable_clock(.SAI1);
@@ -244,13 +247,27 @@ pub fn main() !void {
     time.deinit();
 
     var osc = synth.Oscillator.init(sample_rate);
+    var env = synth.AdEnv.init(sample_rate, 0.01, 0.4);
+    env.min = 0.0;
+    env.max = 1.0;
 
-    osc.set_freq(880);
-    std.log.info("free-running sine enabled freq=880Hz", .{});
+    const Button = drivers.input.Debounced_Button(.{
+        .active_state = .low,
+        .filter_depth = 8,
+        .Digital_IO = stm32.drivers.GPIO_Device,
+    });
+    const gate_io = stm32.drivers.GPIO_Device.init(gate);
+    var button = try Button.init(gate_io);
+
+    osc.set_freq(440);
 
     while (true) {
+        if ((try button.poll()) == .pressed) {
+            env.trigger();
+        }
+
         for (0..block_frames) |_| {
-            const sample = osc.process() * 0.25;
+            const sample = osc.process() * env.process();
             const out_i24: i32 = @intFromFloat(std.math.clamp(sample * 8_388_607.0, -8_388_607.0, 8_388_607.0));
             if (use_block_b) {
                 sai_b.write_stereo_i24_blocking(out_i24, out_i24);
